@@ -17,8 +17,9 @@ Target kernel diambil langsung dari repositori resmi:
      - `setotau/qcom-sdm660-7.2.y-ipa2-wip2` : branch IPA yang terbukti jalan di lavender.
      - `qcom-sdm660-7.2.y` : branch 7.2 lama.
      - `custom` : ketik nama branch/tag lain di kolom `custom_branch`.
-   - **enable_tproxy**: aktifkan `CONFIG_NFT_TPROXY`, `CONFIG_NFT_SOCKET`, dan
-     `CONFIG_NETFILTER_XT_TARGET_TPROXY` (defconfig upstream tidak mengaktifkannya).
+   - **enable_tproxy**: aktifkan `CONFIG_NFT_TPROXY`, `CONFIG_NFT_SOCKET`, `CONFIG_NFT_REDIR`, dan
+     `CONFIG_NETFILTER_XT_TARGET_TPROXY` (defconfig upstream tidak mengaktifkannya;
+     `NFT_REDIR` dibutuhkan mihombreng untuk redirect DNS di mode tproxy).
    - **enable_whyred_ipa**: tambahkan `&ipa`/`&ipa_bam` status `okay` ke DTS whyred.
      Tanpa ini, build branch IPA di whyred tetap tidak punya wwan.
    - **extra_config**: config tambahan pisah koma, contoh

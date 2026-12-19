@@ -20,7 +20,7 @@ on:
         required: false
         default: ''
       enable_tproxy:
-        description: 'Aktifkan TProxy (NFT_TPROXY + NFT_SOCKET + XT_TARGET_TPROXY)'
+        description: 'Aktifkan TProxy (NFT_TPROXY + NFT_SOCKET + NFT_REDIR + XT_TARGET_TPROXY)'
         type: boolean
         required: false
         default: false
@@ -123,8 +123,9 @@ jobs:
           if [ "$ENABLE_TPROXY" = "true" ]; then
             ./scripts/config --enable CONFIG_NFT_TPROXY
             ./scripts/config --enable CONFIG_NFT_SOCKET
+            ./scripts/config --enable CONFIG_NFT_REDIR
             ./scripts/config --enable CONFIG_NETFILTER_XT_TARGET_TPROXY
-            WANT="$WANT CONFIG_NFT_TPROXY CONFIG_NFT_SOCKET CONFIG_NETFILTER_XT_TARGET_TPROXY"
+            WANT="$WANT CONFIG_NFT_TPROXY CONFIG_NFT_SOCKET CONFIG_NFT_REDIR CONFIG_NETFILTER_XT_TARGET_TPROXY"
           fi
 
           if [ -n "$EXTRA_CONFIG" ]; then
