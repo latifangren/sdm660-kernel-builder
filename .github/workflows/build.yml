@@ -4,78 +4,187 @@ on:
   workflow_dispatch:
     inputs:
       target_branch:
-        description: 'Pilih branch dari sdm660-mainline/linux:'
+        description: 'Branch sdm660-mainline/linux'
         type: choice
         required: true
-        default: 'setotau/qcom-sdm660-7.2.y-ipa2-lite'
+        default: 'sdm660-7.3.y'
         options:
-          - 'setotau/qcom-sdm660-7.2.y-ipa2-lite'
+          - 'sdm660-7.3.y'
+          - 'setotau/sdm660-7.3-ipa2'
+          - 'setotau/qcom-sdm660-7.2.y-ipa2-wip2'
           - 'qcom-sdm660-7.2.y'
           - 'custom'
       custom_branch:
-        description: 'Nama branch lain (hanya diisi jika memilih opsi "custom"):'
+        description: 'Branch lain (hanya jika memilih custom)'
+        type: string
         required: false
         default: ''
+      enable_tproxy:
+        description: 'Aktifkan TProxy (NFT_TPROXY + NFT_SOCKET + XT_TARGET_TPROXY)'
+        type: boolean
+        required: false
+        default: false
+      enable_whyred_ipa:
+        description: 'Enable &ipa/&ipa_bam di DTS whyred (perlu untuk modem data di whyred)'
+        type: boolean
+        required: false
+        default: false
+      extra_config:
+        description: 'Config ekstra, pisah koma. Contoh: CONFIG_NFT_TPROXY=y,CONFIG_WIREGUARD=m'
+        type: string
+        required: false
+        default: ''
+      build_modules:
+        description: 'Build dan paketkan modules'
+        type: boolean
+        required: false
+        default: true
 
 jobs:
   build:
     name: Build Kernel
     runs-on: ubuntu-latest
     steps:
-      - name: Determine Branch
-        id: select_branch
+      - name: Determine branch and config label
+        id: select
+        env:
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          CUSTOM_BRANCH: ${{ inputs.custom_branch }}
+          ENABLE_TPROXY: ${{ inputs.enable_tproxy }}
+          ENABLE_WHYRED_IPA: ${{ inputs.enable_whyred_ipa }}
         run: |
-          if [ "${{ github.event.inputs.target_branch }}" = "custom" ]; then
-            SELECTED="${{ github.event.inputs.custom_branch }}"
+          if [ "$TARGET_BRANCH" = "custom" ]; then
+            if [ -z "$CUSTOM_BRANCH" ]; then
+              echo "::error::custom_branch kosong padahal target_branch=custom"
+              exit 1
+            fi
+            SELECTED="$CUSTOM_BRANCH"
           else
-            SELECTED="${{ github.event.inputs.target_branch }}"
+            SELECTED="$TARGET_BRANCH"
           fi
-          echo "branch=$SELECTED" >> $GITHUB_OUTPUT
-          SAFE_NAME=$(echo "$SELECTED" | tr '/' '_')
-          echo "safe_name=$SAFE_NAME" >> $GITHUB_OUTPUT
-          echo "Target Branch: $SELECTED"
+          echo "branch=$SELECTED" >> "$GITHUB_OUTPUT"
+          echo "safe_name=$(echo "$SELECTED" | tr '/' '_')" >> "$GITHUB_OUTPUT"
+          LABEL=""
+          [ "$ENABLE_TPROXY" = "true" ] && LABEL="${LABEL}-tproxy"
+          [ "$ENABLE_WHYRED_IPA" = "true" ] && LABEL="${LABEL}-whyredipa"
+          echo "label=$LABEL" >> "$GITHUB_OUTPUT"
+          echo "Target branch: $SELECTED (label:$LABEL)"
 
-      - name: Checkout Source from upstream sdm660-mainline/linux
+      - name: Checkout sdm660-mainline/linux
         uses: actions/checkout@v4
         with:
           repository: 'sdm660-mainline/linux'
-          ref: ${{ steps.select_branch.outputs.branch }}
+          ref: ${{ steps.select.outputs.branch }}
           fetch-depth: 1
 
-      - name: Get Commit SHA
-        id: get_info
-        run: |
-          SHA=$(git rev-parse --short HEAD)
-          echo "sha=$SHA" >> $GITHUB_OUTPUT
-          echo "Commit SHA: $SHA"
+      - name: Get commit SHA
+        id: info
+        run: echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
 
-      - name: Install Build Dependencies
+      - name: Install build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
             bison flex libssl-dev libelf-dev bc kmod zstd
 
-      - name: Configure Kernel
+      - name: Enable IPA in whyred DTS
+        if: inputs.enable_whyred_ipa
+        run: |
+          DTS=$(find arch/arm64/boot/dts/qcom -name '*whyred*common*.dtsi' | head -1)
+          if [ -z "$DTS" ]; then
+            echo "::error::File DTS whyred common tidak ditemukan di branch ini"
+            exit 1
+          fi
+          if grep -q '&ipa' "$DTS"; then
+            echo "DTS whyred sudah menyebut &ipa, tidak diubah:"
+            grep -n -A2 '&ipa' "$DTS"
+          else
+            cat >> "$DTS" <<'EOF'
+
+          &ipa {
+          	status = "okay";
+          };
+
+          &ipa_bam {
+          	status = "okay";
+          };
+          EOF
+            echo "IPA di-enable di $DTS"
+          fi
+
+      - name: Configure kernel
+        env:
+          ENABLE_TPROXY: ${{ inputs.enable_tproxy }}
+          EXTRA_CONFIG: ${{ inputs.extra_config }}
         run: |
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig sdm660_defconfig
 
-      - name: Build Kernel Image & DTBs
-        run: |
-          make -j$(nproc) ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image.gz dtbs
+          WANT=""
+          if [ "$ENABLE_TPROXY" = "true" ]; then
+            ./scripts/config --enable CONFIG_NFT_TPROXY
+            ./scripts/config --enable CONFIG_NFT_SOCKET
+            ./scripts/config --enable CONFIG_NETFILTER_XT_TARGET_TPROXY
+            WANT="$WANT CONFIG_NFT_TPROXY CONFIG_NFT_SOCKET CONFIG_NETFILTER_XT_TARGET_TPROXY"
+          fi
 
-      - name: Build & Package Modules
+          if [ -n "$EXTRA_CONFIG" ]; then
+            IFS=',' read -ra ITEMS <<< "$EXTRA_CONFIG"
+            for item in "${ITEMS[@]}"; do
+              item="$(echo "$item" | xargs)"
+              [ -z "$item" ] && continue
+              name="${item%%=*}"
+              value="${item#*=}"
+              case "$name" in
+                CONFIG_*) ;;
+                *) echo "::error::extra_config tidak valid: $item"; exit 1 ;;
+              esac
+              case "$value" in
+                y) ./scripts/config --enable "$name" ;;
+                m) ./scripts/config --module "$name" ;;
+                n) ./scripts/config --disable "$name" ;;
+                *) ./scripts/config --set-val "$name" "$value" ;;
+              esac
+              [ "$value" != "n" ] && WANT="$WANT $name"
+            done
+          fi
+
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+
+          FAIL=0
+          for cfg in $WANT; do
+            if grep -qE "^${cfg}=(y|m)$" .config; then
+              echo "OK: $(grep -E "^${cfg}=" .config)"
+            else
+              echo "::error::$cfg diminta tapi tidak aktif di .config akhir (dependensi tidak terpenuhi?)"
+              grep -E "^# ${cfg} is not set" .config || true
+              FAIL=1
+            fi
+          done
+          [ "$FAIL" = "0" ] || exit 1
+
+      - name: Build kernel image and DTBs
+        run: make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image.gz dtbs
+
+      - name: Package
+        env:
+          BUILD_MODULES: ${{ inputs.build_modules }}
         run: |
-          make -j$(nproc) ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- modules
           mkdir -p output/boot
-          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- INSTALL_MOD_PATH=output/modules INSTALL_MOD_STRIP=1 modules_install
           cp arch/arm64/boot/Image.gz output/boot/
-          find arch/arm64/boot/dts/qcom/ -name "*whyred*.dtb" -exec cp {} output/boot/ \;
-          find arch/arm64/boot/dts/qcom/ -name "*sdm660*.dtb" -exec cp {} output/boot/ \;
+          cp .config output/boot/kernel.config
+          find arch/arm64/boot/dts/qcom/ -name '*whyred*.dtb' -exec cp {} output/boot/ \;
+          find arch/arm64/boot/dts/qcom/ -name '*sdm660*.dtb' -exec cp {} output/boot/ \;
+          if [ "$BUILD_MODULES" = "true" ]; then
+            make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- modules
+            make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+              INSTALL_MOD_PATH=output/modules INSTALL_MOD_STRIP=1 modules_install
+          fi
           tar -czf sdm660-kernel-build.tar.gz -C output .
+          ls -lh sdm660-kernel-build.tar.gz
 
-      - name: Upload Artifact
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: kernel-${{ steps.select_branch.outputs.safe_name }}-${{ steps.get_info.outputs.sha }}
+          name: kernel-${{ steps.select.outputs.safe_name }}-${{ steps.info.outputs.sha }}${{ steps.select.outputs.label }}
           path: sdm660-kernel-build.tar.gz
           retention-days: 14
